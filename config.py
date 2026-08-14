@@ -24,6 +24,13 @@ def _required(name: str) -> str:
     return value
 
 
+def _flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -34,6 +41,7 @@ class Settings:
     jira_api_token: str
     jira_project_key: str
     jira_issue_type: str
+    delete_webhook_on_shutdown: bool
 
     @property
     def webhook_endpoint(self) -> str:
@@ -54,6 +62,8 @@ def load_settings() -> Settings:
         jira_api_token=_required("JIRA_API_TOKEN"),
         jira_project_key=_required("JIRA_PROJECT_KEY"),
         jira_issue_type=os.getenv("JIRA_ISSUE_TYPE", "Bug").strip() or "Bug",
+        # Safe default for hosted deploys; local runs set it true (see .env.example).
+        delete_webhook_on_shutdown=_flag("DELETE_WEBHOOK_ON_SHUTDOWN", default=False),
     )
 
 

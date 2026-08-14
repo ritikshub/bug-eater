@@ -202,7 +202,9 @@ async def lifespan(_: FastAPI):
         url=settings.webhook_endpoint,
         secret_token=settings.telegram_webhook_secret or None,
         allowed_updates=Update.ALL_TYPES,
-        drop_pending_updates=True,
+        # Keep anything Telegram queued while we were restarting — a dropped
+        # update is a bug report that silently never became a ticket.
+        drop_pending_updates=False,
     )
     await telegram_app.start()
     logger.info("Webhook registered at %s", settings.webhook_endpoint)
@@ -211,7 +213,12 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         await telegram_app.stop()
-        await telegram_app.bot.delete_webhook()
+        # On a rolling deploy the new instance registers the webhook before the
+        # old one shuts down, so tearing it down here would deafen the live bot.
+        # Only do it for local runs, where the tunnel URL dies with the process.
+        if settings.delete_webhook_on_shutdown:
+            await telegram_app.bot.delete_webhook()
+            logger.info("Webhook deleted")
         await telegram_app.shutdown()
         await jira_service.close()
         logger.info("Webhook removed, shutdown complete")
