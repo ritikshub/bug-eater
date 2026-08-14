@@ -23,12 +23,14 @@ class JiraService:
         api_token: str,
         project_key: str,
         issue_type: str = "Bug",
+        assignee_account_id: str = "",
     ) -> None:
         self._server_url = server_url
         self._user_email = user_email
         self._api_token = api_token
         self._project_key = project_key
         self._issue_type = issue_type
+        self._assignee_account_id = assignee_account_id
         self._client: JIRA | None = None
 
     async def connect(self) -> None:
@@ -78,6 +80,20 @@ class JiraService:
             }
         )
         logger.info("Created Jira issue %s", issue.key)
+
+        # Assign as a follow-up call rather than a create_issue field: a bad or
+        # unassignable account id then costs us the assignment, not the whole
+        # bug report.
+        if self._assignee_account_id:
+            try:
+                self._client.assign_issue(issue.key, self._assignee_account_id)
+                logger.info("Assigned %s to %s", issue.key, self._assignee_account_id)
+            except Exception:
+                logger.exception(
+                    "Could not assign %s to %s; leaving it unassigned",
+                    issue.key,
+                    self._assignee_account_id,
+                )
 
         if image is not None:
             image.seek(0)

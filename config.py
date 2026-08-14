@@ -41,6 +41,7 @@ class Settings:
     jira_api_token: str
     jira_project_key: str
     jira_issue_type: str
+    jira_assignee_account_id: str
     delete_webhook_on_shutdown: bool
 
     @property
@@ -62,6 +63,7 @@ def load_settings() -> Settings:
         jira_api_token=_required("JIRA_API_TOKEN"),
         jira_project_key=_required("JIRA_PROJECT_KEY"),
         jira_issue_type=os.getenv("JIRA_ISSUE_TYPE", "Bug").strip() or "Bug",
+        jira_assignee_account_id=os.getenv("JIRA_ASSIGNEE_ACCOUNT_ID", "").strip(),
         # Safe default for hosted deploys; local runs set it true (see .env.example).
         delete_webhook_on_shutdown=_flag("DELETE_WEBHOOK_ON_SHUTDOWN", default=False),
     )

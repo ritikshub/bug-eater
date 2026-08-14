@@ -51,6 +51,7 @@ jira_service = JiraService(
     api_token=settings.jira_api_token,
     project_key=settings.jira_project_key,
     issue_type=settings.jira_issue_type,
+    assignee_account_id=settings.jira_assignee_account_id,
 )
 
 
