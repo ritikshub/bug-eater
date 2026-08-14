@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from telegram import Message, Update
+from telegram.constants import ChatType
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -37,12 +39,15 @@ logger = logging.getLogger("bug-eater")
 # Jira caps summaries at 255 characters.
 MAX_SUMMARY_LENGTH = 255
 
-WELCOME_TEXT = (
+WELCOME_TEMPLATE = (
     "🐛 Bug Eater is hungry.\n\n"
     "Send me a screenshot with a caption describing the bug and I'll open a "
     f"{settings.jira_issue_type} in {settings.jira_project_key} with the image attached.\n\n"
     "The first line of your caption becomes the ticket summary; the rest becomes "
-    "the description. Text-only reports work too."
+    "the description. Text-only reports work too.\n\n"
+    "*In a group* I stay quiet unless you ask me directly — @{bot} in the caption, "
+    "/bug, or a reply to one of my messages. In a direct chat just send the "
+    "screenshot."
 )
 
 jira_service = JiraService(
@@ -112,15 +117,59 @@ async def _download_largest_photo(message: Message) -> tuple[io.BytesIO, str] | 
     return buffer, filename
 
 
+def _is_directed_at_bot(message: Message, bot_username: str | None) -> bool:
+    """True when a group message explicitly asks the bot to act.
+
+    Groups are shared spaces: without this, ordinary chatter would become Jira
+    tickets. A report counts as directed at us if it @-mentions the bot, is a
+    reply to something the bot said, or uses the /bug command.
+    """
+    body = message.caption or message.text or ""
+    if bot_username and f"@{bot_username}".lower() in body.lower():
+        return True
+
+    replied = message.reply_to_message
+    if replied is not None and replied.from_user is not None and replied.from_user.is_bot:
+        return True
+
+    return body.lstrip().lower().startswith("/bug")
+
+
+def _strip_trigger(text: str, bot_username: str | None) -> str:
+    """Drop the @mention / /bug prefix so it never leaks into the Jira summary."""
+    cleaned = text
+    if bot_username:
+        cleaned = re.sub(rf"@{re.escape(bot_username)}\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*/bug(@\S+)?\b", " ", cleaned, flags=re.IGNORECASE)
+    # Collapse the whitespace the removal leaves behind, per line.
+    return "\n".join(" ".join(line.split()) for line in cleaned.splitlines()).strip()
+
+
+async def _acknowledge(message: Message) -> None:
+    """Instant 👀 on the report itself. Best-effort: reactions need permissions
+    the bot may not have, and a missing emoji must never block ticket creation."""
+    try:
+        await message.set_reaction("👀")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not react to message %s: %s", message.message_id, exc)
+
+
 async def handle_bug_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
 
-    text = (message.caption or message.text or "").strip()
+    in_private = message.chat.type == ChatType.PRIVATE
+    if not in_private and not _is_directed_at_bot(message, context.bot.username):
+        # Someone else's conversation — stay out of it.
+        return
+
+    raw = (message.caption or message.text or "").strip()
+    text = raw if in_private else _strip_trigger(raw, context.bot.username)
     reporter = _reporter_name(message)
 
-    status = await message.reply_text("⏳ Filing your bug report…")
+    await _acknowledge(message)
+    status = await message.reply_text("👀 Got it — filing this as a Bug in PAL…")
 
     image: io.BytesIO | None = None
     try:
@@ -153,15 +202,24 @@ async def handle_bug_report(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message:
-        await update.effective_message.reply_text(WELCOME_TEXT)
+        await update.effective_message.reply_text(
+            WELCOME_TEMPLATE.format(bot=context.bot.username)
+        )
 
 
 async def handle_unsupported(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message:
-        await update.effective_message.reply_text(
-            "🤔 I only understand photos and text. Send a screenshot with a caption "
-            "describing the bug."
-        )
+    message = update.effective_message
+    if message is None:
+        return
+    # Same gate as the report handler: never nag a group that didn't address us.
+    if message.chat.type != ChatType.PRIVATE and not _is_directed_at_bot(
+        message, context.bot.username
+    ):
+        return
+    await message.reply_text(
+        "🤔 I only understand photos and text. Send a screenshot with a caption "
+        "describing the bug."
+    )
 
 
 async def handle_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -178,6 +236,7 @@ def build_telegram_app() -> Application:
     )
 
     application.add_handler(CommandHandler(["start", "help"], handle_start))
+    application.add_handler(CommandHandler("bug", handle_bug_report))
     application.add_handler(
         MessageHandler(filters.PHOTO | (filters.TEXT & ~filters.COMMAND), handle_bug_report)
     )
