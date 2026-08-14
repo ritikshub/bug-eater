@@ -6,7 +6,9 @@ services:
     env_file:
       - .env
     ports:
-      - "8000:8000"
+      # Container always listens on 8000; HOST_PORT moves the host-side binding
+      # when something else already owns 8000 locally.
+      - "${HOST_PORT:-8000}:8000"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"]
